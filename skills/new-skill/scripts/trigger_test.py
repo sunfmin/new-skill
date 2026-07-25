@@ -28,11 +28,73 @@ Usage:
 cases.json: {"should_fire": ["prompt", ...], "decoys": ["prompt", ...]}
 Exit 0 iff every case passed.
 """
-import argparse, json, os, subprocess, sys, tempfile, shutil
+import argparse, json, os, re, subprocess, sys, tempfile, shutil
 from concurrent.futures import ThreadPoolExecutor
 
 EXEC_TOOLS = ["Bash", "Edit", "Write", "Task", "WebFetch", "WebSearch",
               "NotebookEdit", "EnterWorktree", "ExitWorktree"]
+
+
+def validate_frontmatter(skill_dir, expected_name):
+    """Gate: fail before spending any tokens if the frontmatter is not STRICT YAML.
+
+    `npx skills add` parses frontmatter strictly and SILENTLY SKIPS a skill that does not
+    parse — "No valid skills found" — so the skill publishes as nothing. Both this harness and
+    the agent runtime read SKILL.md leniently, which means a trigger test can pass every case
+    while the skill is unpublishable. That happened for real: a description containing `: `
+    (colon-space) inside an unquoted scalar produced
+      "Nested mappings are not allowed in compact mappings"
+    and the install was a no-op even though discovery tested 7/7.
+    """
+    path = os.path.join(skill_dir, "SKILL.md")
+    with open(path, encoding="utf-8") as f:
+        text = f.read()
+    if not text.lstrip().startswith("---"):
+        sys.exit(f"FRONTMATTER: {path} does not start with '---'")
+    parts = text.lstrip().split("---", 2)
+    if len(parts) < 3:
+        sys.exit(f"FRONTMATTER: {path} has unterminated frontmatter")
+    fm = parts[1]
+
+    try:
+        import yaml
+    except ImportError:
+        yaml = None
+
+    data = None
+    if yaml is not None:
+        try:
+            data = yaml.safe_load(fm)
+        except Exception as e:
+            sys.exit(
+                f"FRONTMATTER: {path} is not valid YAML — `npx skills add` will SKIP it.\n"
+                f"  {str(e).splitlines()[0]}\n"
+                "  Most common cause: ': ' (colon-space) inside an unquoted value. Replace it\n"
+                "  with ' — ', or wrap the whole value in quotes."
+            )
+    else:
+        # No PyYAML available: still catch the failure mode that actually bites.
+        for ln in fm.splitlines():
+            m = re.match(r"^([A-Za-z_][\w-]*):[ \t]*(\S.*)$", ln)
+            if m and m.group(2)[0] not in "'\"[{|>&*" and ": " in m.group(2):
+                sys.exit(
+                    f"FRONTMATTER: {path} key '{m.group(1)}' has an unquoted value containing\n"
+                    "  ': ' — strict YAML reads that as a nested mapping, so `npx skills add`\n"
+                    "  will SKIP the skill. Replace with ' — ' or quote the value."
+                )
+
+    if isinstance(data, dict):
+        for key in ("name", "description"):
+            if not str(data.get(key) or "").strip():
+                sys.exit(f"FRONTMATTER: {path} is missing a non-empty '{key}'")
+        if data["name"] != expected_name:
+            sys.exit(
+                f"FRONTMATTER: {path} declares name '{data['name']}' but --name is "
+                f"'{expected_name}' — they must match or discovery installs under the wrong id."
+            )
+
+    how = "strict YAML" if yaml else "regex fallback (pip install pyyaml for a real check)"
+    print(f"  frontmatter gate: OK via {how}")
 
 
 def invoked_skills(prompt, project_dir, model, timeout):
@@ -92,6 +154,8 @@ def main():
     skill_dir = os.path.abspath(a.skill_dir)
     if not os.path.isfile(os.path.join(skill_dir, "SKILL.md")):
         sys.exit(f"no SKILL.md in {skill_dir}")
+    # Runs first: a broken-frontmatter skill is unpublishable no matter how well it triggers.
+    validate_frontmatter(skill_dir, a.name)
     with open(a.cases) as f:
         cases = json.load(f)
 

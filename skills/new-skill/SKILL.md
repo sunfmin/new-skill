@@ -77,6 +77,16 @@ about trigger situations — that is what Phase 3.1 measures.
 
 ## Phase 3 — Test (both dimensions)
 
+### 3.0 Frontmatter gate — automatic, runs first
+`trigger_test.py` now refuses to start unless `SKILL.md`'s frontmatter parses as **strict**
+YAML with a non-empty `name`/`description` matching `--name`; `publish.sh` re-checks before
+pushing. Do not skip or work around it: `npx skills add` parses strictly and **silently skips**
+a skill that fails, so the repo gets created and *nothing installs* — while this harness and
+the agent runtime both read SKILL.md leniently and report everything green. The bug that
+motivated it: a description containing `: ` (colon-space) inside an unquoted scalar →
+`Nested mappings are not allowed in compact mappings`, discovered only at publish time after a
+7/7 trigger pass. When writing descriptions, prefer ` — ` over `: `.
+
 ### 3.1 Trigger test (discovery) — REQUIRED
 Write the spec's prompts to a cases file and run the validated harness:
 ```bash

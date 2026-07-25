@@ -16,6 +16,36 @@ OWNER="sunfmin"
 [ "$VIS" = public ] || [ "$VIS" = private ] || { echo "visibility must be public|private" >&2; exit 2; }
 [ -f "$REPO_DIR/skills/$NAME/SKILL.md" ] || { echo "no skills/$NAME/SKILL.md under $REPO_DIR" >&2; exit 2; }
 
+# Strict-YAML gate. `npx skills add` skips a skill whose frontmatter does not parse strictly
+# and reports "No valid skills found" — a public repo gets created and nothing installs.
+# Catch it here rather than after the push.
+python3 - "$REPO_DIR/skills/$NAME/SKILL.md" "$NAME" <<'PY' || exit 2
+import sys
+path, name = sys.argv[1], sys.argv[2]
+text = open(path, encoding="utf-8").read().lstrip()
+if not text.startswith("---"):
+    sys.exit(f"frontmatter: {path} does not start with '---'")
+parts = text.split("---", 2)
+if len(parts) < 3:
+    sys.exit(f"frontmatter: {path} unterminated")
+try:
+    import yaml
+except ImportError:
+    print("  frontmatter: pyyaml missing, skipping strict check"); sys.exit(0)
+try:
+    d = yaml.safe_load(parts[1])
+except Exception as e:
+    sys.exit(f"frontmatter: {path} is not valid YAML — npx skills add would SKIP it.\n"
+             f"  {str(e).splitlines()[0]}\n"
+             "  Usual cause: ': ' inside an unquoted value; use ' — ' or quote it.")
+if not isinstance(d, dict) or not str(d.get("name") or "").strip() \
+        or not str(d.get("description") or "").strip():
+    sys.exit(f"frontmatter: {path} needs non-empty name and description")
+if d["name"] != name:
+    sys.exit(f"frontmatter: {path} name '{d['name']}' != '{name}'")
+print("  frontmatter: strict YAML OK")
+PY
+
 run() { echo "+ $*"; [ "$DRY" = --dry-run ] && return 0; "$@"; }
 
 cd "$REPO_DIR"
