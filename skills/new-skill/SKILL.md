@@ -87,6 +87,12 @@ motivated it: a description containing `: ` (colon-space) inside an unquoted sca
 `Nested mappings are not allowed in compact mappings`, discovered only at publish time after a
 7/7 trigger pass. When writing descriptions, prefer ` — ` over `: `.
 
+The gate needs PyYAML, which system `python3` usually lacks. Both scripts now borrow it via
+`uv run --no-project --with pyyaml`, and `publish.sh` **refuses to publish** if no parser can
+be found. Previously it printed `pyyaml missing, skipping strict check` and published anyway —
+a gate that waves the skill through when the parser is absent is worse than no gate, because
+the reassuring line hides that nothing was checked.
+
 ### 3.1 Trigger test (discovery) — REQUIRED
 Write the spec's prompts to a cases file and run the validated harness:
 ```bash
@@ -96,10 +102,24 @@ python3 SKILL_DIR/scripts/trigger_test.py \
   --cases /tmp/${NAME}_cases.json --jobs 3
 ```
 It installs the candidate as a project skill among all of Felix's real skills, runs a real
-headless `claude -p` turn per prompt with execution tools disabled (zero side effects), and
+headless `claude -p` probe per prompt with execution tools disabled (zero side effects), and
 detects whether the `Skill` tool fired for this candidate. **Pass = every should_fire
 activated AND no decoy did.** A miss usually means the `description` needs sharpening (or a
 decoy legitimately belongs to another skill — note it).
+
+**Before you rewrite a description to chase a miss, check `first_tool` in the output.**
+Probes run `--max-turns 4` (was 1) because `Read`/`Glob` are *not* disallowed: for a prompt
+like *"fix the type errors in src/models.py"* the model's first move is to look at the file,
+and at one turn the probe ended right there and scored a miss — even though the skill loads
+on turn 2. Measured on a real skill, the same prompts scored **2/6 at one turn and 6/6 at
+five**. Decoys run at the same limit, so the extra room cannot hide over-firing. A miss whose
+`first_tool` is `Read`/`Glob` is a measurement artifact; one with no tool call at all is a
+real description problem.
+
+Prompts that name real files also need those files to exist, or the model burns its turns
+hunting. Point `--project-dir` at a fixture repo for those (the candidate is symlinked in and
+removed afterwards; the fixture is left untouched); the default empty throwaway project only
+suits from-scratch authoring prompts.
 
 ### 3.2 Functional test — REQUIRED
 Execute the skill on the spec's `functional_test` task and evaluate its success condition;

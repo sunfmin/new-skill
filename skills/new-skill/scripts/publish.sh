@@ -19,7 +19,17 @@ OWNER="sunfmin"
 # Strict-YAML gate. `npx skills add` skips a skill whose frontmatter does not parse strictly
 # and reports "No valid skills found" — a public repo gets created and nothing installs.
 # Catch it here rather than after the push.
-python3 - "$REPO_DIR/skills/$NAME/SKILL.md" "$NAME" <<'PY' || exit 2
+#
+# PyYAML is required, not optional: a gate that waves the skill through when the parser is
+# missing is worse than no gate, because it prints a reassuring line and publishes anyway.
+# System python3 usually lacks PyYAML, so borrow one via uv (--no-project so a pyproject.toml
+# in the repo can't hijack the resolve).
+if command -v uv >/dev/null 2>&1; then
+  PY_RUN=(uv run --no-project --quiet --with pyyaml python3)
+else
+  PY_RUN=(python3)
+fi
+"${PY_RUN[@]}" - "$REPO_DIR/skills/$NAME/SKILL.md" "$NAME" <<'PY' || exit 2
 import sys
 path, name = sys.argv[1], sys.argv[2]
 text = open(path, encoding="utf-8").read().lstrip()
@@ -31,7 +41,9 @@ if len(parts) < 3:
 try:
     import yaml
 except ImportError:
-    print("  frontmatter: pyyaml missing, skipping strict check"); sys.exit(0)
+    sys.exit("frontmatter: PyYAML unavailable and uv could not supply it — refusing to\n"
+             "  publish unchecked. `npx skills add` would silently skip a skill whose\n"
+             "  frontmatter does not parse strictly. Install uv, or pip install pyyaml.")
 try:
     d = yaml.safe_load(parts[1])
 except Exception as e:
@@ -52,7 +64,9 @@ cd "$REPO_DIR"
 echo "== publish $OWNER/$NAME ($VIS) from $REPO_DIR =="
 
 # 1. local git
-[ -d .git ] || run git init -q
+# -b main: without it the branch is whatever init.defaultBranch says (often master), which
+# then mismatches every later `git push origin main` against this repo.
+[ -d .git ] || run git init -q -b main
 run git add -A
 if git diff --cached --quiet 2>/dev/null; then
   echo "  (nothing to commit)"
@@ -75,6 +89,9 @@ run npx --yes skills add "$OWNER/$NAME" -g -y
 # 4. verify
 echo "== verify =="
 if [ "$DRY" != --dry-run ]; then
-  npx --yes skills list 2>/dev/null | rg -i "$NAME" || echo "  ⚠️  '$NAME' not shown by 'skills list' — check manually"
+  # grep, not rg: rg is not installed everywhere, and a missing binary made this check
+  # report a false warning on every successful publish.
+  npx --yes skills list 2>/dev/null | sed -e 's/\x1b\[[0-9;]*m//g' | grep -i -- "$NAME" \
+    || echo "  ⚠️  '$NAME' not shown by 'skills list' — check manually"
 fi
 echo "== done: $OWNER/$NAME live =="
